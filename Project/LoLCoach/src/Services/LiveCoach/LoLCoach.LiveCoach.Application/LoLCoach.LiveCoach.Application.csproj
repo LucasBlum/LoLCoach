@@ -1,0 +1,20 @@
+﻿<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net9.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="MediatR" Version="14.0.0" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\..\BuildingBlocks\LoLCoach.EventBus\LoLCoach.EventBus.csproj" />
+    <ProjectReference Include="..\LoLCoach.LiveCoach.Domain\LoLCoach.LiveCoach.Domain.csproj" />
+    <ProjectReference Include="..\..\..\BuildingBlocks\LoLCoach.RiotApi.Client\LoLCoach.RiotApi.Client.csproj" />
+    <ProjectReference Include="..\..\..\BuildingBlocks\LoLCoach.SharedKernel\LoLCoach.SharedKernel.csproj" />
+  </ItemGroup>
+
+</Project>

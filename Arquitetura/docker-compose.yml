@@ -1,0 +1,353 @@
+version: '3.8'
+
+services:
+  # ==========================
+  # Databases
+  # ==========================
+  
+  postgres:
+    image: postgres:16-alpine
+    container_name: lolcoach-postgres
+    environment:
+      POSTGRES_USER: lolcoach
+      POSTGRES_PASSWORD: lolcoach123
+      POSTGRES_DB: lolcoach
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./scripts/init-databases.sql:/docker-entrypoint-initdb.d/init-databases.sql
+    networks:
+      - lolcoach-network
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U lolcoach"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  mongodb:
+    image: mongo:7
+    container_name: lolcoach-mongodb
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: lolcoach
+      MONGO_INITDB_ROOT_PASSWORD: lolcoach123
+      MONGO_INITDB_DATABASE: analytics
+    ports:
+      - "27017:27017"
+    volumes:
+      - mongodb_data:/data/db
+    networks:
+      - lolcoach-network
+    healthcheck:
+      test: echo 'db.runCommand("ping").ok' | mongosh localhost:27017/test --quiet
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  redis:
+    image: redis:7-alpine
+    container_name: lolcoach-redis
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    networks:
+      - lolcoach-network
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    command: redis-server --appendonly yes
+
+  timescaledb:
+    image: timescale/timescaledb:latest-pg16
+    container_name: lolcoach-timescaledb
+    environment:
+      POSTGRES_USER: lolcoach
+      POSTGRES_PASSWORD: lolcoach123
+      POSTGRES_DB: timeseries
+    ports:
+      - "5433:5432"
+    volumes:
+      - timescaledb_data:/var/lib/postgresql/data
+    networks:
+      - lolcoach-network
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U lolcoach"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # ==========================
+  # Message Broker
+  # ==========================
+  
+  rabbitmq:
+    image: rabbitmq:3-management-alpine
+    container_name: lolcoach-rabbitmq
+    environment:
+      RABBITMQ_DEFAULT_USER: lolcoach
+      RABBITMQ_DEFAULT_PASS: lolcoach123
+    ports:
+      - "5672:5672"   # AMQP
+      - "15672:15672" # Management UI
+    volumes:
+      - rabbitmq_data:/var/lib/rabbitmq
+    networks:
+      - lolcoach-network
+    healthcheck:
+      test: rabbitmq-diagnostics -q ping
+      interval: 30s
+      timeout: 10s
+      retries: 5
+
+  # ==========================
+  # Observability
+  # ==========================
+  
+  prometheus:
+    image: prom/prometheus:latest
+    container_name: lolcoach-prometheus
+    ports:
+      - "9090:9090"
+    volumes:
+      - ./observability/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml
+      - prometheus_data:/prometheus
+    networks:
+      - lolcoach-network
+    command:
+      - '--config.file=/etc/prometheus/prometheus.yml'
+      - '--storage.tsdb.path=/prometheus'
+      - '--web.console.libraries=/usr/share/prometheus/console_libraries'
+      - '--web.console.templates=/usr/share/prometheus/consoles'
+
+  grafana:
+    image: grafana/grafana:latest
+    container_name: lolcoach-grafana
+    ports:
+      - "3000:3000"
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: admin
+      GF_INSTALL_PLUGINS: grafana-clock-panel
+    volumes:
+      - grafana_data:/var/lib/grafana
+      - ./observability/grafana/provisioning:/etc/grafana/provisioning
+      - ./observability/grafana/dashboards:/var/lib/grafana/dashboards
+    networks:
+      - lolcoach-network
+    depends_on:
+      - prometheus
+
+  jaeger:
+    image: jaegertracing/all-in-one:latest
+    container_name: lolcoach-jaeger
+    environment:
+      COLLECTOR_ZIPKIN_HOST_PORT: :9411
+    ports:
+      - "5775:5775/udp"
+      - "6831:6831/udp"
+      - "6832:6832/udp"
+      - "5778:5778"
+      - "16686:16686" # Jaeger UI
+      - "14268:14268"
+      - "14250:14250"
+      - "9411:9411"
+    networks:
+      - lolcoach-network
+
+  seq:
+    image: datalust/seq:latest
+    container_name: lolcoach-seq
+    environment:
+      ACCEPT_EULA: Y
+    ports:
+      - "5341:5341" # Ingestion
+      - "8081:80"   # UI
+    volumes:
+      - seq_data:/data
+    networks:
+      - lolcoach-network
+
+  # ==========================
+  # API Gateway
+  # ==========================
+  
+  apigateway:
+    build:
+      context: ./src/ApiGateway/LoLCoach.Gateway
+      dockerfile: Dockerfile
+    container_name: lolcoach-gateway
+    ports:
+      - "8000:8080"
+    environment:
+      - ASPNETCORE_ENVIRONMENT=Development
+      - ASPNETCORE_URLS=http://+:8080
+      - Redis__ConnectionString=redis:6379
+      - RabbitMQ__Host=rabbitmq
+      - RabbitMQ__Username=lolcoach
+      - RabbitMQ__Password=lolcoach123
+      - Jaeger__AgentHost=jaeger
+      - Seq__ServerUrl=http://seq:5341
+    networks:
+      - lolcoach-network
+    depends_on:
+      - redis
+      - rabbitmq
+      - jaeger
+      - seq
+
+  # ==========================
+  # Microservices
+  # ==========================
+  
+  summoner-service:
+    build:
+      context: ./src/Services/Summoner
+      dockerfile: Dockerfile
+    container_name: lolcoach-summoner
+    ports:
+      - "8001:8080"
+    environment:
+      - ASPNETCORE_ENVIRONMENT=Development
+      - ASPNETCORE_URLS=http://+:8080
+      - ConnectionStrings__SummonerDb=Host=postgres;Database=summoner_db;Username=lolcoach;Password=lolcoach123
+      - ConnectionStrings__Redis=redis:6379
+      - RabbitMQ__Host=rabbitmq
+      - RabbitMQ__Username=lolcoach
+      - RabbitMQ__Password=lolcoach123
+      - RiotApi__ApiKey=${RIOT_API_KEY}
+      - Jaeger__AgentHost=jaeger
+      - Seq__ServerUrl=http://seq:5341
+    networks:
+      - lolcoach-network
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+
+  analytics-service:
+    build:
+      context: ./src/Services/Analytics
+      dockerfile: Dockerfile
+    container_name: lolcoach-analytics
+    ports:
+      - "8002:8080"
+    environment:
+      - ASPNETCORE_ENVIRONMENT=Development
+      - ASPNETCORE_URLS=http://+:8080
+      - ConnectionStrings__MongoDB=mongodb://lolcoach:lolcoach123@mongodb:27017/analytics?authSource=admin
+      - ConnectionStrings__TimescaleDB=Host=timescaledb;Database=timeseries;Username=lolcoach;Password=lolcoach123
+      - ConnectionStrings__Redis=redis:6379
+      - RabbitMQ__Host=rabbitmq
+      - RabbitMQ__Username=lolcoach
+      - RabbitMQ__Password=lolcoach123
+      - Jaeger__AgentHost=jaeger
+      - Seq__ServerUrl=http://seq:5341
+    networks:
+      - lolcoach-network
+    depends_on:
+      mongodb:
+        condition: service_healthy
+      timescaledb:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+
+  livecoach-service:
+    build:
+      context: ./src/Services/LiveCoach
+      dockerfile: Dockerfile
+    container_name: lolcoach-livecoach
+    ports:
+      - "8003:8080"
+    environment:
+      - ASPNETCORE_ENVIRONMENT=Development
+      - ASPNETCORE_URLS=http://+:8080
+      - ConnectionStrings__CoachingDb=Host=postgres;Database=coaching_db;Username=lolcoach;Password=lolcoach123
+      - ConnectionStrings__Redis=redis:6379
+      - RabbitMQ__Host=rabbitmq
+      - RabbitMQ__Username=lolcoach
+      - RabbitMQ__Password=lolcoach123
+      - RiotApi__ApiKey=${RIOT_API_KEY}
+      - Jaeger__AgentHost=jaeger
+      - Seq__ServerUrl=http://seq:5341
+    networks:
+      - lolcoach-network
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+
+  datacollector-service:
+    build:
+      context: ./src/Services/DataCollector
+      dockerfile: Dockerfile
+    container_name: lolcoach-datacollector
+    environment:
+      - ASPNETCORE_ENVIRONMENT=Development
+      - ConnectionStrings__CollectorDb=Host=postgres;Database=collector_db;Username=lolcoach;Password=lolcoach123
+      - ConnectionStrings__MongoDB=mongodb://lolcoach:lolcoach123@mongodb:27017/analytics?authSource=admin
+      - RabbitMQ__Host=rabbitmq
+      - RabbitMQ__Username=lolcoach
+      - RabbitMQ__Password=lolcoach123
+      - RiotApi__ApiKey=${RIOT_API_KEY}
+      - Hangfire__DashboardEnabled=true
+      - Jaeger__AgentHost=jaeger
+      - Seq__ServerUrl=http://seq:5341
+    networks:
+      - lolcoach-network
+    depends_on:
+      postgres:
+        condition: service_healthy
+      mongodb:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+
+  notification-service:
+    build:
+      context: ./src/Services/Notification
+      dockerfile: Dockerfile
+    container_name: lolcoach-notification
+    ports:
+      - "8004:8080"
+    environment:
+      - ASPNETCORE_ENVIRONMENT=Development
+      - ASPNETCORE_URLS=http://+:8080
+      - ConnectionStrings__Redis=redis:6379
+      - RabbitMQ__Host=rabbitmq
+      - RabbitMQ__Username=lolcoach
+      - RabbitMQ__Password=lolcoach123
+      - Jaeger__AgentHost=jaeger
+      - Seq__ServerUrl=http://seq:5341
+    networks:
+      - lolcoach-network
+    depends_on:
+      redis:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+
+networks:
+  lolcoach-network:
+    driver: bridge
+
+volumes:
+  postgres_data:
+  mongodb_data:
+  redis_data:
+  timescaledb_data:
+  rabbitmq_data:
+  prometheus_data:
+  grafana_data:
+  seq_data:

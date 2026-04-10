@@ -1,0 +1,176 @@
+# ================================================================
+#  LoL Coach — .gitignore
+#  Stack: .NET 9 · ASP.NET Core · Worker Service · EF Core ·
+#         Next.js (App Router) · Docker Compose · PostgreSQL ·
+#         Redis · RabbitMQ · MongoDB
+#
+#  Funciona independentemente de onde o repositório esteja
+#  localizado no disco.
+# ================================================================
+
+
+# ----------------------------------------------------------------
+#  Sistema Operacional
+# ----------------------------------------------------------------
+.DS_Store
+.DS_Store?
+._*
+.Spotlight-V100
+.Trashes
+ehthumbs.db
+Thumbs.db
+desktop.ini
+$RECYCLE.BIN/
+
+
+# ----------------------------------------------------------------
+#  Visual Studio (todas as versões)
+# ----------------------------------------------------------------
+.vs/
+*.user
+*.suo
+*.userosscache
+*.sln.docstates
+*.rsuser
+*.DotSettings.user
+.localhistory/
+.vshistory/
+[Tt]est[Rr]esult*/
+[Dd]ebug/
+[Rr]elease/
+
+
+# ----------------------------------------------------------------
+#  JetBrains Rider
+# ----------------------------------------------------------------
+.idea/
+*.iml
+*.ipr
+*.iws
+
+
+# ----------------------------------------------------------------
+#  VS Code  (remova a linha se a equipe usa o VS Code em conjunto)
+# ----------------------------------------------------------------
+.vscode/
+
+
+# ----------------------------------------------------------------
+#  .NET — artefatos de build
+# ----------------------------------------------------------------
+[Bb]in/
+[Oo]bj/
+[Ll]og/
+[Ll]ogs/
+bld/
+artifacts/
+x64/
+x86/
+[Aa][Rr][Mm]/
+[Aa][Rr][Mm]64/
+
+
+# ----------------------------------------------------------------
+#  .NET — NuGet
+# ----------------------------------------------------------------
+*.nupkg
+*.snupkg
+**/[Pp]ackages/*
+!**/[Pp]ackages/build/
+*.nuget.props
+*.nuget.targets
+project.lock.json
+project.fragment.lock.json
+
+
+# ----------------------------------------------------------------
+#  .NET — Publicação & cobertura de testes
+# ----------------------------------------------------------------
+**/[Pp]ublish/
+**/PublishProfiles/
+coverage/
+coverage.xml
+*.coverage
+*.coveragexml
+*.trx
+TestResults/
+
+
+# ----------------------------------------------------------------
+#  ASP.NET Core — Certificado de desenvolvimento HTTPS local
+# ----------------------------------------------------------------
+*.pfx
+**/https/*.pfx
+
+
+# ----------------------------------------------------------------
+#  Node.js
+# ----------------------------------------------------------------
+node_modules/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+.pnpm-store/
+.yarn/cache
+.yarn/unplugged
+.yarn/build-state.yml
+.yarn/install-state.gz
+.pnp.*
+
+# lock files são INTENCIONALMENTE mantidos no git (builds reproduzíveis)
+# package-lock.json  ← não ignorado
+# yarn.lock          ← não ignorado
+# pnpm-lock.yaml     ← não ignorado
+
+
+# ----------------------------------------------------------------
+#  Next.js
+# ----------------------------------------------------------------
+.next/
+out/
+.turbo/
+
+# Gerado automaticamente pelo Next.js — não versionado
+next-env.d.ts
+
+# TypeScript — cache de build incremental
+*.tsbuildinfo
+
+
+# ----------------------------------------------------------------
+#  Segredos e variáveis de ambiente  ⚠️ NUNCA commitar credenciais
+# ----------------------------------------------------------------
+.env
+.env.*
+!.env.example
+!.env.template
+
+
+# ----------------------------------------------------------------
+#  Docker  (Dockerfile e docker-compose.yml SÃO commitados)
+# ----------------------------------------------------------------
+# nada a ignorar para os arquivos Docker em si
+
+
+# ----------------------------------------------------------------
+#  Logs de aplicação
+# ----------------------------------------------------------------
+*.log
+logs/
+
+
+# ----------------------------------------------------------------
+#  Contexto e estado gerado por IA  (arquivos locais de trabalho)
+#  O arquivo .github/copilot-instructions.md é mantido — ele foi
+#  escrito intencionalmente pela equipe para padronizar o projeto.
+# ----------------------------------------------------------------
+PROJECT_CONTEXT.md
+RIOT_API_LIMITS.md
+
+# Estado de sessão de workspaces Copilot / outros assistentes
+.copilot/
+.copilot-workspace/
+.copilot-session/
+.github/copilot-workspace/
+*.copilot-context

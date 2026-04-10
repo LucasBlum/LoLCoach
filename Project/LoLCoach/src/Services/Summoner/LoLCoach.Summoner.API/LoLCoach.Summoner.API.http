@@ -1,0 +1,6 @@
+@LoLCoach.Summoner.API_HostAddress = http://localhost:5022
+
+GET {{LoLCoach.Summoner.API_HostAddress}}/weatherforecast/
+Accept: application/json
+
+###

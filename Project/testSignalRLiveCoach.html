@@ -1,0 +1,49 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <title>Live Coach Test</title>
+    <script src="https://cdn.jsdelivr.net/npm/@microsoft/signalr@latest/dist/browser/signalr.min.js"></script>
+</head>
+<body>
+    <h1>Live Coach - SignalR Test</h1>
+    <button onclick="connect()">Connect</button>
+    <button onclick="subscribe()">Subscribe</button>
+    <button onclick="disconnect()">Disconnect</button>
+    <div id="output"></div>
+
+    <script>
+        let connection;
+
+        async function connect() {
+            connection = new signalR.HubConnectionBuilder()
+                .withUrl("https://localhost:7069/hubs/coaching") // Ajuste a porta
+                .configureLogging(signalR.LogLevel.Information)
+                .build();
+
+            connection.on("ReceiveRecommendation", (data) => {
+                document.getElementById("output").innerHTML += `
+                    <h3>Recommendation Received:</h3>
+                    <pre>${JSON.stringify(data, null, 2)}</pre>
+                `;
+            });
+
+            connection.on("Error", (error) => {
+                document.getElementById("output").innerHTML += `<p style="color:red">Error: ${error}</p>`;
+            });
+
+            await connection.start();
+            console.log("Connected!");
+        }
+
+        async function subscribe() {
+            await connection.invoke("SubscribeToLiveGame", "BizarreGigio", "Gio", "br1");
+            console.log("Subscribed!");
+        }
+
+        async function disconnect() {
+            await connection.stop();
+            console.log("Disconnected!");
+        }
+    </script>
+</body>
+</html>

@@ -1,0 +1,33 @@
+$(function () {
+  // Utility function for contains method.
+  var contains = function (a, b) {
+    return a.toLowerCase().includes(b.toLowerCase());
+  }
+
+  // On every input change, filter the rows of the view.
+  $("#filter").on('input', function (e) {
+    var filterValue = $(this).val();
+    $('.api_section').each(function () {
+      $(this).show()
+    });
+
+    $(".method").each(function (row) {
+      var path = $(this).find(".path").text()
+
+      if(contains(path, filterValue)) {
+        $(this).show();
+      } else {
+        $(this).hide();
+      }
+    })
+
+    $('.api_section').each(function () {
+      var visibleMethods = $(this).find('.method:visible').size();
+      if (visibleMethods > 0) {
+        $(this).show();
+      } else {
+        $(this).hide();
+      }
+    })
+  });
+})

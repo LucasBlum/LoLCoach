@@ -1,0 +1,585 @@
+# LoL Coach - Diagramas de Arquitetura
+
+## 1. Arquitetura Geral de Microserviços
+
+```mermaid
+graph TB
+    Client[Cliente Web/Mobile]
+    
+    subgraph "API Gateway Layer"
+        Gateway[API Gateway<br/>YARP + Ocelot]
+        Auth[JWT Auth]
+        RateLimit[Rate Limiter<br/>Redis]
+    end
+    
+    subgraph "Microserviços"
+        Summoner[Summoner Service<br/>Análise de Perfil]
+        Analytics[Analytics Service<br/>Recomendações & Meta]
+        LiveCoach[LiveCoach Service<br/>Coach ao Vivo]
+        DataCollector[DataCollector Service<br/>Background Worker]
+        Notification[Notification Service<br/>SignalR]
+    end
+    
+    subgraph "Mensageria"
+        RabbitMQ[(RabbitMQ)]
+    end
+    
+    subgraph "Bancos de Dados"
+        PostgreSQL[(PostgreSQL)]
+        MongoDB[(MongoDB)]
+        Redis[(Redis Cache)]
+        TimescaleDB[(TimescaleDB)]
+    end
+    
+    subgraph "Externos"
+        RiotAPI[Riot Games API]
+    end
+    
+    subgraph "Observabilidade"
+        Prometheus[Prometheus]
+        Grafana[Grafana]
+        Jaeger[Jaeger]
+        Seq[Seq/ELK]
+    end
+    
+    Client -->|HTTPS| Gateway
+    Gateway --> Auth
+    Gateway --> RateLimit
+    Gateway -->|Route| Summoner
+    Gateway -->|Route| Analytics
+    Gateway -->|Route| LiveCoach
+    Gateway -->|Route| Notification
+    
+    Summoner --> RabbitMQ
+    Analytics --> RabbitMQ
+    LiveCoach --> RabbitMQ
+    DataCollector --> RabbitMQ
+    Notification --> RabbitMQ
+    
+    Summoner --> PostgreSQL
+    Summoner --> Redis
+    Summoner --> RiotAPI
+    
+    Analytics --> MongoDB
+    Analytics --> Redis
+    Analytics --> TimescaleDB
+    
+    LiveCoach --> Redis
+    LiveCoach --> PostgreSQL
+    LiveCoach --> RiotAPI
+    
+    DataCollector --> PostgreSQL
+    DataCollector --> MongoDB
+    DataCollector --> RiotAPI
+    
+    Notification -->|WebSocket| Client
+    
+    Summoner -.Metrics.-> Prometheus
+    Analytics -.Metrics.-> Prometheus
+    LiveCoach -.Metrics.-> Prometheus
+    
+    Prometheus --> Grafana
+    
+    Summoner -.Traces.-> Jaeger
+    Analytics -.Traces.-> Jaeger
+    LiveCoach -.Traces.-> Jaeger
+    
+    Summoner -.Logs.-> Seq
+    Analytics -.Logs.-> Seq
+    LiveCoach -.Logs.-> Seq
+```
+
+## 2. Fluxo de Análise de Perfil
+
+```mermaid
+sequenceDiagram
+    participant Client
+    participant Gateway as API Gateway
+    participant Cache as Redis Cache
+    participant Queue as RabbitMQ
+    participant Summoner as Summoner Service
+    participant RiotAPI as Riot Games API
+    participant DB as PostgreSQL
+    participant Analytics as Analytics Service
+    
+    Client->>Gateway: GET /api/summoner/br/Solaire-Edu
+    Gateway->>Cache: Check cache
+    
+    alt Cache Hit
+        Cache-->>Gateway: Return cached data
+        Gateway-->>Client: 200 OK (cached)
+    else Cache Miss
+        Gateway->>Queue: Publish summoner.profile.requested
+        Queue->>Summoner: Consume message
+        
+        Summoner->>RiotAPI: GET /summoner/v4/by-name
+        RiotAPI-->>Summoner: Summoner data
+        
+        Summoner->>RiotAPI: GET /match/v5/matches/by-puuid
+        RiotAPI-->>Summoner: Match IDs (20 últimas)
+        
+        loop For each match
+            Summoner->>RiotAPI: GET /match/v5/matches/{matchId}
+            RiotAPI-->>Summoner: Match details
+        end
+        
+        Summoner->>Summoner: Calculate statistics<br/>(WR, KDA, CS/min)
+        
+        Summoner->>DB: Save summoner + matches
+        Summoner->>Cache: Cache result (TTL: 5min)
+        
+        Summoner->>Queue: Publish summoner.profile.analyzed
+        Queue->>Analytics: Update global stats
+        
+        Summoner-->>Gateway: Return profile data
+        Gateway-->>Client: 200 OK (fresh data)
+    end
+```
+
+## 3. Fluxo de Recomendações de Build
+
+```mermaid
+sequenceDiagram
+    participant Client
+    participant Gateway as API Gateway
+    participant Cache as Redis Cache
+    participant Analytics as Analytics Service
+    participant MongoDB
+    participant ML as ML Engine
+    
+    Client->>Gateway: GET /api/recommendations/br/ADC
+    Gateway->>Cache: Check tier list cache
+    
+    alt Cache Hit
+        Cache-->>Gateway: Tier list (TTL: 1h)
+        Gateway-->>Client: 200 OK
+    else Cache Miss
+        Gateway->>Analytics: Get recommendations
+        
+        Analytics->>MongoDB: Query champion_analytics
+        MongoDB-->>Analytics: Winrate data by champion
+        
+        Analytics->>MongoDB: Query build_analytics
+        MongoDB-->>Analytics: Most successful builds
+        
+        Analytics->>ML: Apply recommendation algorithm
+        ML-->>Analytics: Ranked recommendations
+        
+        Analytics->>Analytics: Format response<br/>(Top 10 + builds + runes)
+        
+        Analytics->>Cache: Cache result (TTL: 1h)
+        Analytics-->>Gateway: Recommendation list
+        Gateway-->>Client: 200 OK
+    end
+```
+
+## 4. Fluxo de Coach ao Vivo
+
+```mermaid
+sequenceDiagram
+    participant Client
+    participant Notification as Notification Service
+    participant Cache as Redis Pub/Sub
+    participant LiveCoach as LiveCoach Service
+    participant RiotAPI as Riot Spectator API
+    participant Analytics as Analytics Service
+    participant DB as PostgreSQL
+    
+    Client->>Notification: WebSocket Connect<br/>/coaching/Solaire-Edu
+    Notification->>Cache: Subscribe to channel
+    
+    loop Every 30 seconds
+        LiveCoach->>RiotAPI: GET /spectator/v5/active-games
+        
+        alt Game Found
+            RiotAPI-->>LiveCoach: Active game data
+            
+            LiveCoach->>LiveCoach: Extract team compositions
+            
+            par Analyze each enemy
+                LiveCoach->>Analytics: Get counter items
+                Analytics-->>LiveCoach: Counter build data
+            and
+                LiveCoach->>Analytics: Get champion winrates
+                Analytics-->>LiveCoach: Performance stats
+            end
+            
+            LiveCoach->>LiveCoach: Calculate priorities<br/>(Who to focus)
+            
+            LiveCoach->>LiveCoach: Generate recommendations<br/>(Items, targets, positioning)
+            
+            LiveCoach->>DB: Save coaching session
+            LiveCoach->>Cache: Publish recommendation
+            
+            Cache->>Notification: Receive event
+            Notification->>Client: Send via WebSocket
+            
+            Client->>Client: Display recommendation
+        else No Game
+            RiotAPI-->>LiveCoach: 404 Not Found
+            LiveCoach->>Cache: Publish "waiting for game"
+            Cache->>Notification: Receive event
+            Notification->>Client: "Aguardando partida..."
+        end
+    end
+```
+
+## 5. Fluxo de Coleta de Dados (Background)
+
+```mermaid
+sequenceDiagram
+    participant Scheduler as Hangfire Scheduler
+    participant Collector as DataCollector Service
+    participant RiotAPI as Riot Games API
+    participant Queue as RabbitMQ
+    participant Analytics as Analytics Service
+    participant MongoDB
+    participant TimescaleDB
+    participant Cache as Redis
+    
+    Scheduler->>Collector: Trigger job (Every 1h)
+    
+    Collector->>RiotAPI: GET /league/v4/challengerleagues
+    RiotAPI-->>Collector: Top players list
+    
+    loop For each player (batch 100)
+        Collector->>RiotAPI: GET /match/v5/matches/by-puuid
+        RiotAPI-->>Collector: Recent match IDs
+        
+        loop For each match
+            Collector->>RiotAPI: GET /match/v5/matches/{id}
+            RiotAPI-->>Collector: Full match data
+            
+            Collector->>Queue: Publish match.data.collected
+        end
+    end
+    
+    Queue->>Analytics: Consume (batch 100 messages)
+    
+    Analytics->>Analytics: Process statistics<br/>(Winrates, builds, trends)
+    
+    par Save to databases
+        Analytics->>MongoDB: Update champion_analytics
+        MongoDB-->>Analytics: OK
+    and
+        Analytics->>TimescaleDB: Insert timeseries data
+        TimescaleDB-->>Analytics: OK
+    end
+    
+    Analytics->>Queue: Publish analytics.tier.updated
+    
+    Queue->>Cache: Invalidate tier list cache
+    Cache-->>Analytics: Cache cleared
+```
+
+## 6. Padrão de Mensageria (Event-Driven)
+
+```mermaid
+graph LR
+    subgraph "Producers"
+        Gateway[API Gateway]
+        Summoner[Summoner Service]
+        LiveCoach[LiveCoach Service]
+        Collector[DataCollector Service]
+        Analytics[Analytics Service]
+    end
+    
+    subgraph "RabbitMQ Exchanges"
+        ExSummoner[summoner.exchange<br/>Topic]
+        ExLive[live.exchange<br/>Topic]
+        ExAnalytics[analytics.exchange<br/>Fanout]
+        ExMatch[match.exchange<br/>Topic]
+    end
+    
+    subgraph "Queues"
+        QProfileReq[summoner.profile.requested]
+        QProfileAnalyzed[summoner.profile.analyzed]
+        QLiveStarted[live.game.started]
+        QLiveRec[live.recommendation.generated]
+        QMatchCollected[match.data.collected]
+        QTierUpdated[analytics.tier.updated]
+    end
+    
+    subgraph "Consumers"
+        CSummoner[Summoner Service]
+        CAnalytics1[Analytics Service]
+        CAnalytics2[Analytics Service]
+        CNotification[Notification Service]
+    end
+    
+    Gateway -->|Publish| ExSummoner
+    ExSummoner --> QProfileReq
+    QProfileReq --> CSummoner
+    
+    Summoner -->|Publish| ExSummoner
+    ExSummoner --> QProfileAnalyzed
+    QProfileAnalyzed --> CAnalytics1
+    
+    LiveCoach -->|Publish| ExLive
+    ExLive --> QLiveStarted
+    ExLive --> QLiveRec
+    QLiveStarted --> CNotification
+    QLiveRec --> CNotification
+    
+    Collector -->|Publish| ExMatch
+    ExMatch --> QMatchCollected
+    QMatchCollected --> CAnalytics2
+    
+    Analytics -->|Publish| ExAnalytics
+    ExAnalytics -.Fanout.-> QTierUpdated
+    QTierUpdated -.-> CSummoner
+    QTierUpdated -.-> CNotification
+```
+
+## 7. Arquitetura de Camadas (DDD - Summoner Service)
+
+```mermaid
+graph TB
+    subgraph "Presentation Layer"
+        API[API Controllers]
+        DTO[DTOs]
+    end
+    
+    subgraph "Application Layer"
+        Commands[Commands<br/>AnalyzeSummonerCommand]
+        Queries[Queries<br/>GetSummonerProfileQuery]
+        Handlers[Handlers<br/>MediatR]
+        AppServices[Application Services]
+    end
+    
+    subgraph "Domain Layer"
+        Entities[Entities<br/>Summoner, Match]
+        ValueObjects[Value Objects<br/>SummonerStats, KDA]
+        Aggregates[Aggregates<br/>SummonerProfile]
+        DomainServices[Domain Services<br/>SummonerAnalysisService]
+        Repositories[Repository Interfaces<br/>ISummonerRepository]
+        DomainEvents[Domain Events]
+    end
+    
+    subgraph "Infrastructure Layer"
+        RepoImpl[Repository Implementations<br/>EF Core]
+        ExternalServices[External Services<br/>RiotApiClient]
+        Messaging[Messaging<br/>RabbitMQ Publisher]
+        Cache[Caching<br/>Redis]
+        Persistence[Persistence<br/>PostgreSQL]
+    end
+    
+    API --> Commands
+    API --> Queries
+    Commands --> Handlers
+    Queries --> Handlers
+    Handlers --> AppServices
+    AppServices --> DomainServices
+    AppServices --> Aggregates
+    DomainServices --> Entities
+    DomainServices --> ValueObjects
+    DomainServices --> Repositories
+    Repositories -.Implements.-> RepoImpl
+    AppServices --> ExternalServices
+    AppServices --> Messaging
+    RepoImpl --> Persistence
+    AppServices --> Cache
+```
+
+## 8. Pipeline CI/CD
+
+```mermaid
+graph LR
+    A[Git Push] --> B[GitHub Actions]
+    B --> C{Build Solution}
+    C -->|Success| D[Run Unit Tests]
+    C -->|Fail| Z[Notify Team]
+    D -->|Pass| E[SonarQube Analysis]
+    D -->|Fail| Z
+    E -->|Quality Gate OK| F[Docker Build]
+    E -->|Quality Gate Fail| Z
+    F --> G[Push to Registry]
+    G --> H[Deploy to Staging K8s]
+    H --> I[Integration Tests<br/>Testcontainers]
+    I -->|Pass| J[E2E Tests]
+    I -->|Fail| Z
+    J -->|Pass| K{Manual Approval}
+    J -->|Fail| Z
+    K -->|Approved| L[Deploy to Prod<br/>Blue/Green]
+    K -->|Rejected| M[Rollback]
+    L --> N[Smoke Tests]
+    N -->|Pass| O[Switch Traffic]
+    N -->|Fail| M
+    O --> P[Monitor Metrics]
+    P --> Q{Health Check}
+    Q -->|Healthy| R[Complete]
+    Q -->|Unhealthy| M
+```
+
+## 9. Escalabilidade e Load Balancing
+
+```mermaid
+graph TB
+    subgraph "Internet"
+        Users[Users]
+    end
+    
+    subgraph "Load Balancer"
+        NGINX[NGINX<br/>Load Balancer]
+    end
+    
+    subgraph "API Gateway Cluster"
+        GW1[Gateway 1]
+        GW2[Gateway 2]
+        GW3[Gateway 3]
+    end
+    
+    subgraph "Summoner Service Cluster"
+        S1[Summoner 1]
+        S2[Summoner 2]
+        S3[Summoner 3]
+    end
+    
+    subgraph "Analytics Service Cluster"
+        A1[Analytics 1]
+        A2[Analytics 2]
+    end
+    
+    subgraph "LiveCoach Service Cluster"
+        LC1[LiveCoach 1]
+        LC2[LiveCoach 2]
+    end
+    
+    subgraph "Data Layer"
+        RedisCluster[(Redis Cluster<br/>Master + Replicas)]
+        PostgresCluster[(PostgreSQL<br/>Primary + Read Replicas)]
+        MongoCluster[(MongoDB<br/>Sharded Cluster)]
+        RabbitCluster[(RabbitMQ<br/>HA Cluster)]
+    end
+    
+    Users --> NGINX
+    NGINX -->|Round Robin| GW1
+    NGINX -->|Round Robin| GW2
+    NGINX -->|Round Robin| GW3
+    
+    GW1 --> S1
+    GW1 --> S2
+    GW2 --> S2
+    GW2 --> S3
+    GW3 --> S1
+    GW3 --> S3
+    
+    GW1 --> A1
+    GW2 --> A2
+    GW3 --> A1
+    
+    GW1 --> LC1
+    GW2 --> LC2
+    GW3 --> LC1
+    
+    S1 --> RedisCluster
+    S2 --> RedisCluster
+    S3 --> RedisCluster
+    
+    S1 --> PostgresCluster
+    S2 --> PostgresCluster
+    S3 --> PostgresCluster
+    
+    A1 --> MongoCluster
+    A2 --> MongoCluster
+    
+    S1 --> RabbitCluster
+    S2 --> RabbitCluster
+    S3 --> RabbitCluster
+    A1 --> RabbitCluster
+    A2 --> RabbitCluster
+    LC1 --> RabbitCluster
+    LC2 --> RabbitCluster
+```
+
+## 10. Modelo de Dados Simplificado
+
+```mermaid
+erDiagram
+    SUMMONER ||--o{ MATCH_PARTICIPANT : participates
+    MATCH ||--o{ MATCH_PARTICIPANT : contains
+    SUMMONER ||--o{ CHAMPION_MASTERY : has
+    SUMMONER {
+        uuid id PK
+        string puuid UK
+        string name
+        string region
+        int level
+        timestamp last_updated
+    }
+    
+    MATCH {
+        string match_id PK
+        string region
+        timestamp game_creation
+        int game_duration
+        string game_mode
+        string patch_version
+    }
+    
+    MATCH_PARTICIPANT {
+        uuid id PK
+        uuid summoner_id FK
+        string match_id FK
+        int champion_id
+        string role
+        int kills
+        int deaths
+        int assists
+        bool win
+        json items
+        json runes
+    }
+    
+    CHAMPION_MASTERY {
+        uuid id PK
+        uuid summoner_id FK
+        int champion_id
+        int mastery_level
+        int mastery_points
+    }
+    
+    CHAMPION_ANALYTICS {
+        string id PK
+        int champion_id
+        string region
+        string patch
+        float win_rate
+        int pick_rate
+        int ban_rate
+        json popular_builds
+        timestamp updated_at
+    }
+    
+    BUILD_ANALYTICS {
+        string id PK
+        int champion_id
+        string role
+        json item_build
+        json rune_build
+        float win_rate
+        int sample_size
+    }
+    
+    LIVE_GAME {
+        string game_id PK
+        uuid summoner_id FK
+        json team_composition
+        json enemy_composition
+        timestamp started_at
+        string status
+    }
+    
+    COACHING_RECOMMENDATION {
+        uuid id PK
+        string game_id FK
+        timestamp created_at
+        json item_recommendations
+        json target_priorities
+        json positioning_tips
+    }
+    
+    SUMMONER ||--o{ LIVE_GAME : plays
+    LIVE_GAME ||--o{ COACHING_RECOMMENDATION : receives
+```
+
